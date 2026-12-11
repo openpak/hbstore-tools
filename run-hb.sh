@@ -22,7 +22,7 @@ python3 -u hb2nsp.py "$@" http://127.0.0.1:$PORT
 # watcher): an empty or missing set clears previously reported entries.
 # Best effort: a failed post must not fail the sync.
 if [ "$1" = "sync" ] && command -v curl >/dev/null 2>&1; then
-  DATA=${HBSTORE_DATA:-$HOME/REPOS/Openpak/local-notes
+  DATA=${HBSTORE_DATA:-$HOME/REPOS/Openpak/local-notes}
   BROKEN="$DATA/out/sync-broken.json"
   BODY='{"broken": {}}'
   if [ -r "$BROKEN" ]; then BODY=$(printf '{"broken": %s}' "$(cat "$BROKEN")"); fi
