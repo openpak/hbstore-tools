@@ -11,6 +11,7 @@
     hb2nsp.py openpak-nsp <tag>         Switch Patcher <tag> as an installable base NSP, attached to its GitHub release
     hb2nsp.py openpak-nsp-file <nro> <out.nsp>  a local Switch Patcher build as that base NSP (no upload)
     hb2nsp.py enrich <URL>              category, full description, changelog and screenshots for every store title
+    hb2nsp.py backfill-nro [pkg...] <URL>  upload filtered NRO bundles for existing store titles without rebuilding NSPs
 
 The NSP is no-rights-ID (key-area crypto). Its program is ./loader (nx-hbloader that copies
 romfs:/sd onto the SD card on first launch, like an hb-appstore install, and runs the NRO
@@ -48,7 +49,79 @@ SOURCES_PATH = os.path.join(HERE, "sources.json")
 NOT_APPS = {"atmosphere-nx/atmosphere", "ctcaer/hekate", "switchbrew/nx-hbmenu", "switchbrew/nx-hbloader"}
 # Not apps: Smash plugins (skyline), and hbmenu, which would overwrite the player's /hbmenu.nro.
 EXCLUDE = {"hdr-launcher", "UltimateTrainingModpack", "hbmenu"}
-SKIP_PREFIXES = ("atmosphere/", "bootloader/")
+SKIP_PREFIXES = ("atmosphere/", "bootloader/", "sept/", "emummc/", "nintendo/", "switch/.openpak-store/")
+SKIP_FILES = {"info.json", "manifest.install", "hbmenu.nro", "payload.bin", "hekate_ipl.ini",
+              "exosphere.ini", "boot.dat", "boot.ini"}
+
+
+def safe_sd_path(raw):
+    """Return a clean relative POSIX SD path if allowed, else None."""
+    if not raw or raw.startswith("/") or "\\" in raw:
+        return None
+    parts = [p for p in raw.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        return None
+    clean = "/".join(parts)
+    if clean != raw.rstrip("/") or len(clean) > 240:
+        return None
+    low = clean.lower()
+    if low in SKIP_FILES or any(low.startswith(pref) for pref in SKIP_PREFIXES):
+        return None
+    return clean
+
+
+def parse_preserve_paths(zf):
+    """Extract 4TU manifest.install 'G:' entries (install-if-missing user config files)."""
+    preserve = set()
+    if "manifest.install" not in zf.namelist():
+        return []
+    try:
+        text_body = zf.read("manifest.install").decode("utf-8", errors="replace")
+    except Exception:
+        return []
+    for line in text_body.splitlines():
+        line = line.strip()
+        if line.startswith("G:"):
+            p = safe_sd_path(line[2:].strip().lstrip("/"))
+            if p:
+                preserve.add(p)
+    return sorted(preserve)
+
+
+def build_nro_zip(src_zip_path, dst_zip_path, binary):
+    """Filter a package zip into a safe, deterministic NRO archive for nx-shop.
+    Returns (preserve_paths, file_count)."""
+    with zipfile.ZipFile(src_zip_path) as src:
+        preserve = parse_preserve_paths(src)
+        seen = set()
+        entries = []
+        for info in src.infolist():
+            if info.is_dir():
+                continue
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:  # symlink
+                continue
+            clean = safe_sd_path(info.filename)
+            if not clean or clean in seen:
+                continue
+            seen.add(clean)
+            entries.append((clean, info))
+        if binary not in seen:
+            raise ValueError(f"binary {binary} missing from filtered NRO zip")
+        entries.sort(key=lambda x: x[0])
+        with zipfile.ZipFile(dst_zip_path, "w", zipfile.ZIP_DEFLATED) as dst:
+            for clean, info in entries:
+                zi = zipfile.ZipInfo(clean, date_time=(2026, 1, 1, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                dst.writestr(zi, src.read(info))
+        preserve = [p for p in preserve if p in seen]
+    return preserve, len(entries)
+
+
+def cleanup_artifacts(nid):
+    for ext in (".nsp", ".nro.zip"):
+        p = os.path.join(OUT, nid + ext)
+        if os.path.exists(p):
+            os.remove(p)
 # Store-side notes shown at the top of a title's description (kept through every enrich).
 NOTES = {
     "ftpd": "Known issue: on firmware 22.5.0 ftpd shows an error when it quits (an ftpd bug; it "
@@ -317,7 +390,7 @@ def github_add(slug, tag, base, category="tool", binary=None, only=False):
     upload(base, tid)
     publish(base, tid)
     github_meta(base, tid, slug, rel, repo_info, category)
-    os.remove(os.path.join(OUT, f"{tid}.nsp"))
+    cleanup_artifacts(tid)
     path = os.path.join(OUT, "github.json")
     known = json.load(open(path)) if os.path.exists(path) else {}
     known[slug + ("#" + binary if only else "")] = {"tag": tag, "category": category, "binary": binary, "only": only}
@@ -350,7 +423,7 @@ def github_sync(base):
             rel, repo_info, pid, _ = github_build(slug, latest, version, {"emulator": "emu"}.get(rec["category"], rec["category"]), rec.get("binary"), rec.get("only", False))
             upload(base, pid)
             github_meta(base, pid, slug, rel, repo_info, rec["category"])
-            os.remove(os.path.join(OUT, f"{pid}.nsp"))
+            cleanup_artifacts(pid)
             rec["tag"] = latest
             json.dump(known, open(path, "w"), indent=1)
             shipped += 1
@@ -427,7 +500,7 @@ def upstream_update(base, p, repo, t, slug, seen, broken):
     meta["title"]["distribution"] = {"source": rel["html_url"], "permission": permission}
     json.dump(meta, open(os.path.join(OUT, f"{pid}.json"), "w"), indent=1)
     upload(base, pid)
-    os.remove(os.path.join(OUT, f"{pid}.nsp"))
+    cleanup_artifacts(pid)
     seen[name] = seen_as
     return pid, rel, permission
 
@@ -551,7 +624,7 @@ def openpak(tag, base):
     h = {"X-Internal-Key": os.environ["NX_INTERNAL_KEY"]}
     requests.patch(f"{base}/internal/store/titles/{tid}", headers=h,
                    json={"changelog": (rel.get("body") or "").strip(), "category": "tool"})
-    os.remove(os.path.join(OUT, f"{tid}.nsp"))
+    cleanup_artifacts(tid)
     print(f"{tid}: OpenPak {tag} published", flush=True)
 
 
@@ -573,7 +646,7 @@ def openpak_update(tag, base=None):
     upload(base, pid)
     requests.patch(f"{base}/internal/store/titles/{OPENPAK_TID}",
                    headers={"X-Internal-Key": os.environ["NX_INTERNAL_KEY"]}, json=changelog)
-    os.remove(os.path.join(OUT, f"{pid}.nsp"))
+    cleanup_artifacts(pid)
     print(f"{pid}: Switch Patcher {tag} uploaded as the update", flush=True)
     try:
         openpak_nsp(tag)
@@ -634,7 +707,7 @@ def loaderfix(na_id, base, repo):
             print(f"{tid}: not a 4TU package, skipped", flush=True)
             continue
         upload(base, pid)
-        os.remove(os.path.join(OUT, f"{pid}.nsp"))
+        cleanup_artifacts(pid)
         print(f"{tid}: loader fix uploaded as update {current + 1}", flush=True)
 
 
@@ -652,7 +725,7 @@ def rebuild(base, repo, only=None):
         try:
             tid = build(p["name"], repo)
             upload(base, tid)
-            os.remove(os.path.join(OUT, f"{tid}.nsp"))
+            cleanup_artifacts(tid)
         except (SystemExit, Exception) as e:
             failed.append((p["name"], str(e)[:200]))
             print(f"  FAILED {p['name']}: {str(e)[:200]}", flush=True)
@@ -809,9 +882,12 @@ def build(name, repo, version=0, zsrc=None):
     shutil.copy(os.path.join(LOADER, "hbl.nso"), os.path.join(w, "exefs/main"))
     shutil.copy(os.path.join(LOADER, "hbl.npdm"), os.path.join(w, "exefs/main.npdm"))
     for info in z.infolist():
-        if info.is_dir() or info.filename.startswith(SKIP_PREFIXES) or info.filename in ("info.json", "manifest.install"):
+        if info.is_dir():
             continue
-        dest = os.path.normpath(os.path.join(w, "romfs/sd", info.filename))
+        clean = safe_sd_path(info.filename)
+        if not clean:
+            continue
+        dest = os.path.normpath(os.path.join(w, "romfs/sd", clean))
         if not dest.startswith(os.path.join(w, "romfs/sd") + os.sep):
             continue  # a path that escapes the tree is not a package file
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -819,6 +895,11 @@ def build(name, repo, version=0, zsrc=None):
             shutil.copyfileobj(src, dst, 1 << 20)
     open(os.path.join(w, "romfs/app.path"), "w").write("sdmc:/" + binary)
     open(os.path.join(w, "romfs/app.stamp"), "w").write(stamp)
+    nro_meta = None
+    if tid != OPENPAK_TID:
+        nro_zip_tmp = os.path.join(w, f"{nid}.nro.zip")
+        preserve_paths, _ = build_nro_zip(zpath, nro_zip_tmp, binary)
+        nro_meta = {"version": version, "version_label": "", "binary_path": binary, "preserve_paths": preserve_paths}
     open(os.path.join(w, "control/control.nacp"), "wb").write(fix_nacp(nacp, pkg))
     icon = jpeg_256(icon, w)
     for lang in LANGS:
@@ -842,8 +923,12 @@ def build(name, repo, version=0, zsrc=None):
 
     os.makedirs(OUT, exist_ok=True)
     shutil.move(os.path.join(w, "nsp", f"{nid}.nsp"), os.path.join(OUT, f"{nid}.nsp"))
+    if nro_meta is not None:
+        shutil.move(os.path.join(w, f"{nid}.nro.zip"), os.path.join(OUT, f"{nid}.nro.zip"))
     shutil.copy(os.path.join(w, "control/icon_AmericanEnglish.dat"), os.path.join(OUT, f"{nid}.jpg"))
     label = nacp[0x3060:0x3070].split(b"\0")[0].decode(errors="replace") or pkg.get("version", "")
+    if nro_meta is not None:
+        nro_meta["version_label"] = label
     meta = {
         "title": {
             "title_id": tid,
@@ -861,6 +946,8 @@ def build(name, repo, version=0, zsrc=None):
                    if version else {"kind": "base", "version": 0, "version_label": label, "contents": contents},
         "stamp": stamp,
     }
+    if nro_meta is not None:
+        meta["nro"] = nro_meta
     json.dump(meta, open(os.path.join(OUT, f"{nid}.json"), "w"), indent=1)
     shutil.rmtree(w)
     print(f"{nid}  {name}  {label}  {os.path.getsize(os.path.join(OUT, nid + '.nsp'))} B", flush=True)
@@ -871,12 +958,17 @@ def upload(base, tid, dry=False):
     """Send out/<tid>.* (tid: a title id, or a patch id for an update) to the title's routes."""
     meta = json.load(open(os.path.join(OUT, f"{tid}.json")))
     app = meta["title"]["title_id"]
+    nro_zip = os.path.join(OUT, f"{tid}.nro.zip")
+    has_nro = bool(meta.get("nro")) and os.path.exists(nro_zip)
     if dry:
         nsp = os.path.join(OUT, f"{tid}.nsp")
         print(f"POST {base}/internal/store/titles  (201, or 409 when it exists)\n{json.dumps(meta['title'], indent=1)}")
         print(f"PUT  {base}/internal/store/titles/{app}/icon  image/jpeg {os.path.getsize(os.path.join(OUT, tid + '.jpg'))} B")
         print(f"POST {base}/internal/store/titles/{app}/versions  multipart: metadata, then nsp ({nsp}, {os.path.getsize(nsp)} B)")
         print(json.dumps(meta["version"], indent=1))
+        if has_nro:
+            print(f"PUT  {base}/internal/store/titles/{app}/nro  multipart: metadata, then zip ({nro_zip}, {os.path.getsize(nro_zip)} B)")
+            print(json.dumps(meta["nro"], indent=1))
         return
     import requests  # streams the multipart body
     key = os.environ["NX_INTERNAL_KEY"]
@@ -895,7 +987,126 @@ def upload(base, tid, dry=False):
                           ("nsp", (f"{tid}.nsp", f, "application/octet-stream"))])
     if r.status_code != 201:
         raise SystemExit(f"{tid}: version {r.status_code} {r.text}")
+    if has_nro:
+        with open(nro_zip, "rb") as f:
+            r = s.put(f"{base}/internal/store/titles/{app}/nro", headers=h,
+                      files=[("metadata", (None, json.dumps(meta["nro"]), "application/json")),
+                             ("zip", (f"{app}.nro.zip", f, "application/zip"))])
+        if r.status_code != 200:
+            raise SystemExit(f"{tid}: nro {r.status_code} {r.text}")
     print(f"{tid}: uploaded (unpublished)", flush=True)
+
+
+def upload_nro_only(base, app, nro_meta, zip_path):
+    """Upload only the filtered NRO zip to PUT /internal/store/titles/<app>/nro."""
+    import requests
+    h = {"X-Internal-Key": os.environ["NX_INTERNAL_KEY"]}
+    with open(zip_path, "rb") as f:
+        r = requests.put(f"{base}/internal/store/titles/{app}/nro", headers=h,
+                         files=[("metadata", (None, json.dumps(nro_meta), "application/json")),
+                                ("zip", (f"{app}.nro.zip", f, "application/zip"))])
+    if r.status_code != 200:
+        raise SystemExit(f"{app}: nro {r.status_code} {r.text}")
+
+
+def backfill_nro(base, repo, only=None):
+    """Upload filtered NRO bundles for existing store titles that lack one, without rebuilding NSPs."""
+    import requests
+    h = {"X-Internal-Key": os.environ["NX_INTERNAL_KEY"]}
+    titles = {t["title_id"]: t for t in requests.get(f"{base}/internal/store/titles", headers=h).json()["titles"]}
+    srcs = json.load(open(SOURCES_PATH)) if os.path.exists(SOURCES_PATH) else {}
+    seen = json.load(open(os.path.join(OUT, "upstream.json"))) if os.path.exists(os.path.join(OUT, "upstream.json")) else {}
+    os.makedirs(WORK, exist_ok=True)
+    ok_cnt, skip_cnt, fail = 0, 0, []
+    for p in repo:
+        name, tid = p["name"], title_id(p["name"])
+        if only and name not in only:
+            continue
+        t = titles.get(tid)
+        if not t or tid == OPENPAK_TID or not p.get("binary", "").lower().endswith(".nro"):
+            continue
+        if t.get("has_nro") and not only:
+            skip_cnt += 1
+            continue
+        binary = p["binary"].lstrip("/")
+        raw_zip = os.path.join(WORK, f"nro-raw-{tid}.zip")
+        flt_zip = os.path.join(WORK, f"nro-flt-{tid}.zip")
+        base_zip = os.path.join(WORK, f"nro-4tu-{tid}.zip")
+        try:
+            got_upstream = False
+            if name in srcs and name in seen:
+                try:
+                    tag = seen[name].split("@")[0]
+                    rel = gh_api(f"repos/{srcs[name]}/releases/tags/{tag}")
+                    try:
+                        get(f"{CDN}/zips/{name}.zip", base_zip)
+                    except Exception:
+                        base_zip = None
+                    if release_zip(rel, raw_zip, binary, base_zip=base_zip) is not None:
+                        got_upstream = True
+                except Exception:
+                    got_upstream = False
+            if not got_upstream:
+                get(f"{CDN}/zips/{name}.zip", raw_zip)
+            preserve, nfiles = build_nro_zip(raw_zip, flt_zip, binary)
+            nro_meta = {
+                "version": t.get("version", 0),
+                "version_label": t.get("version_label") or p.get("version", ""),
+                "binary_path": binary,
+                "preserve_paths": preserve,
+            }
+            if os.environ.get("HBSTORE_DRY"):
+                print(f"would upload NRO: {tid} {name} ({nfiles} files, {os.path.getsize(flt_zip)} B)")
+            else:
+                upload_nro_only(base, tid, nro_meta, flt_zip)
+                print(f"nro: {tid} {name} ({nfiles} files, {os.path.getsize(flt_zip)} B)", flush=True)
+            ok_cnt += 1
+        except Exception as e:
+            fail.append((name, str(e)[:200]))
+            print(f"  FAILED nro {name}: {str(e)[:200]}", flush=True)
+        finally:
+            for f in (raw_zip, flt_zip, base_zip):
+                if f and os.path.exists(f):
+                    os.remove(f)
+    # Also backfill recorded GitHub-only titles.
+    gh_path = os.path.join(OUT, "github.json")
+    if os.path.exists(gh_path):
+        for entry, rec in json.load(open(gh_path)).items():
+            slug = entry.split("#")[0]
+            if only and slug not in only:
+                continue
+            tid = title_id("gh:" + slug.lower() + ("/" + os.path.basename(rec["binary"]).lower() if rec.get("only") else ""))
+            t = titles.get(tid)
+            if not t or (t.get("has_nro") and not only):
+                continue
+            raw_zip = os.path.join(WORK, f"nro-gh-raw-{tid}.zip")
+            flt_zip = os.path.join(WORK, f"nro-gh-flt-{tid}.zip")
+            try:
+                rel = gh_api(f"repos/{slug}/releases/tags/{rec['tag']}")
+                binary = release_zip(rel, raw_zip, rec.get("binary"), slug.split("/")[1], only=rec.get("only", False))
+                if not binary:
+                    raise ValueError("no NRO asset")
+                preserve, nfiles = build_nro_zip(raw_zip, flt_zip, binary)
+                nro_meta = {
+                    "version": t.get("version", 0),
+                    "version_label": t.get("version_label") or rec["tag"].lstrip("v"),
+                    "binary_path": binary,
+                    "preserve_paths": preserve,
+                }
+                if os.environ.get("HBSTORE_DRY"):
+                    print(f"would upload NRO: {tid} {slug} ({nfiles} files, {os.path.getsize(flt_zip)} B)")
+                else:
+                    upload_nro_only(base, tid, nro_meta, flt_zip)
+                    print(f"nro: {tid} {slug} ({nfiles} files, {os.path.getsize(flt_zip)} B)", flush=True)
+                ok_cnt += 1
+            except Exception as e:
+                fail.append((slug, str(e)[:200]))
+                print(f"  FAILED nro {slug}: {str(e)[:200]}", flush=True)
+            finally:
+                for f in (raw_zip, flt_zip):
+                    if os.path.exists(f):
+                        os.remove(f)
+    print(f"backfill-nro: {ok_cnt} uploaded, {skip_cnt} already had NRO, {len(fail)} failed", flush=True)
 
 
 def publish(base, tid):
@@ -916,7 +1127,7 @@ def add(names, base, repo):
         publish(base, tid)
         done[tid] = json.load(open(os.path.join(OUT, f"{tid}.json")))["stamp"]
         json.dump(done, open(done_path, "w"), indent=1)
-        os.remove(os.path.join(OUT, f"{tid}.nsp"))
+        cleanup_artifacts(tid)
     enrich(base, [p for p in repo if p["name"] in names])
 
 
@@ -979,7 +1190,7 @@ def sync(base, repo):
                 tid = pid
             else:
                 continue
-            os.remove(os.path.join(OUT, f"{tid}.nsp"))
+            cleanup_artifacts(tid)
             changed.append(p)
         except (SystemExit, Exception) as e:
             failed.append((name, str(e)[:200]))
@@ -1024,7 +1235,7 @@ def since(date, base, repo):
                 publish(base, tid)
                 done[tid] = stamp
                 json.dump(done, open(done_path, "w"), indent=1)
-            os.remove(os.path.join(OUT, f"{tid}.nsp"))  # the server keeps the package
+            cleanup_artifacts(tid)  # the server keeps the package
         except (SystemExit, Exception) as e:
             failed.append((name, str(e)[:300]))
             print(f"  FAILED {name}: {str(e)[:300]}", flush=True)
@@ -1069,9 +1280,11 @@ class _StampedStream:
 
 if __name__ == "__main__":
     if len(sys.argv) < 3 or sys.argv[1] not in ("build", "upload", "since", "enrich", "openpak", "openpak-update", "openpak-nsp", "openpak-nsp-file", "add", "loaderfix", "rebuild", "sync", "github",
-                                                     "sources", "discover", "adopt", "github-sync"):
+                                                     "sources", "discover", "adopt", "github-sync", "backfill-nro"):
         raise SystemExit(__doc__)
-    if sys.argv[1] == "github" and len(sys.argv) == 7:  # github <owner/repo> <tag> <category> <path in zip> <URL>
+    if sys.argv[1] == "backfill-nro":
+        backfill_nro(sys.argv[-1].rstrip("/"), load_repo(), set(sys.argv[2:-1]))
+    elif sys.argv[1] == "github" and len(sys.argv) == 7:  # github <owner/repo> <tag> <category> <path in zip> <URL>
         github_add(sys.argv[2], sys.argv[3], sys.argv[-1].rstrip("/"), sys.argv[4], sys.argv[5], only=True)
     elif sys.argv[1] == "github-sync":  # just the github titles' part of sync
         github_sync(sys.argv[-1].rstrip("/"))

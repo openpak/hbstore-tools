@@ -3,6 +3,11 @@
 Generated from git history on 2026-11-04. `git log` stays the source
 of truth; this file is the readable summary.
 
+## v0.2.0 — 2026-12-26
+
+- Build and upload filtered Homebrew Menu NRO archives (`out/<id>.nro.zip` -> `PUT /internal/store/titles/<tid>/nro`) alongside every NSP (excluding OpenPak Switch Patcher), respecting 4TU `manifest.install` `G:` preserve flags and strict SD path filtering (`openpak/prds#778`).
+- Add `hb2nsp.py backfill-nro [pkg...] <URL>` to backfill NRO archives for existing store titles without rebuilding NSPs.
+
 ## v0.1.0 — 2026-11-04
 
 - run-hb.sh: forward Pakka and post the broken set after sync

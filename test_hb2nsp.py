@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Unit tests for hb2nsp.py NRO filtering and packaging helpers (no keys or network needed)."""
+import os
+import tempfile
+import unittest
+import zipfile
+
+import hb2nsp
+
+
+class TestNROPackaging(unittest.TestCase):
+    def test_safe_sd_path_blocks_system_and_traversal(self):
+        self.assertEqual(hb2nsp.safe_sd_path("switch/JKSV/JKSV.nro"), "switch/JKSV/JKSV.nro")
+        self.assertEqual(hb2nsp.safe_sd_path("retroarch/cores/snes.nro"), "retroarch/cores/snes.nro")
+        for bad in [
+            "",
+            "/switch/a.nro",
+            "../switch/a.nro",
+            "switch/../atmosphere/x",
+            "switch\\app\\app.nro",
+            "atmosphere/contents/0100/exefs.nsp",
+            "Atmosphere/hosts/default.txt",
+            "bootloader/hekate_ipl.ini",
+            "sept/payload.bin",
+            "emuMMC/RAW1/x",
+            "Nintendo/Contents/x",
+            "hbmenu.nro",
+            "payload.bin",
+            "info.json",
+            "manifest.install",
+            "switch/.openpak-store/nro/01fe.manifest",
+        ]:
+            self.assertIsNone(hb2nsp.safe_sd_path(bad), f"expected {bad!r} to be rejected")
+
+    def test_build_nro_zip_filters_and_parses_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "src.zip")
+            dst = os.path.join(d, "dst.nro.zip")
+            nro_bytes = b"\x00" * 0x10 + b"NRO0" + b"\x00" * 0x40
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("switch/demo/demo.nro", nro_bytes)
+                z.writestr("switch/demo/config.ini", b"k=v\n")
+                z.writestr("atmosphere/contents/evil/exefs.nsp", b"bad")
+                z.writestr("bootloader/ini/evil.ini", b"bad")
+                z.writestr("hbmenu.nro", nro_bytes)
+                z.writestr("info.json", b"{}")
+                z.writestr("manifest.install", "U: switch/demo/demo.nro\nG: /switch/demo/config.ini\nG: atmosphere/evil\n")
+
+            preserve, count = hb2nsp.build_nro_zip(src, dst, "switch/demo/demo.nro")
+            self.assertEqual(count, 2)
+            self.assertEqual(preserve, ["switch/demo/config.ini"])
+            with zipfile.ZipFile(dst) as z:
+                self.assertEqual(z.namelist(), ["switch/demo/config.ini", "switch/demo/demo.nro"])
+                self.assertEqual(z.read("switch/demo/demo.nro"), nro_bytes)
+
+
+if __name__ == "__main__":
+    unittest.main()

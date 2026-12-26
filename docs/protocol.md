@@ -7,6 +7,17 @@ releases wherever it publishes them (`sources.json`), 4TU only for the rest; Ope
 needs OpenPak's boot package (FS NCA-signature patch + Loader ACID gate for `0x01FE…`, built by
 OpenPak Switch Patcher's Enable).
 
+## What it ships
+Each homebrew package (except OpenPak Switch Patcher `01fe000000000000`, which is NSP-only)
+is uploaded in both formats:
+- **NSP (HOME Menu):** wrapped as a no-rights-ID Switch title (`01fe…000`) via `hacBrewPack`
+  and `loader/hbl.nso`.
+- **NRO (Homebrew Menu):** a filtered compressed zip (`out/<id>.nro.zip`, excluding
+  `atmosphere/`, `bootloader/`, `sept/`, `emummc/`, `nintendo/`, `hbmenu.nro`, and store
+  metadata, with 4TU `manifest.install` `G:` entries marked `preserve`) uploaded to
+  `PUT /internal/store/titles/<tid>/nro`. Use `hb2nsp.py backfill-nro [pkg...] <URL>` to
+  backfill NRO bundles for existing store titles without rebuilding NSPs.
+
 ## Versions
 Store version = `(major*10000 + minor*100 + micro) << 16`; the low 16 bits are a packaging
 revision (a loader or icon fix without a new app version). A base is version 0; anything
