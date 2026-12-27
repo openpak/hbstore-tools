@@ -12,9 +12,9 @@ PROD=${OPENPAK_PROD_HOST:?set OPENPAK_PROD_HOST to the production SSH target}
 export SSH_AUTH_SOCK
 # The tunnel is respawned if it drops: one dead ssh once failed 127 uploads in a row.
 # It also forwards Pakka, for the post-sync broken-set report below.
-(while :; do ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -N -L $PORT:127.0.0.1:20070 -L $PAKPORT:127.0.0.1:24800 "$PROD"; sleep 2; done) &
+(while :; do ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -N -L $PORT:127.0.0.1:20070 -L $PAKPORT:127.0.0.1:24800 "$PROD" || true; sleep 2; done) &
 TUN=$!
-trap 'kill $TUN; pkill -f "N -L $PORT:127.0.0.1:20070"' EXIT
+trap 'kill $TUN 2>/dev/null || true; pkill -f "N -L $PORT:127.0.0.1:20070" 2>/dev/null || true' EXIT
 sleep 3
 export NX_INTERNAL_KEY=$(ssh -o BatchMode=yes "$PROD" 'grep "^NX_INTERNAL_KEY=" ~/openpak/deploy/.env | cut -d= -f2-')
 python3 -u hb2nsp.py "$@" http://127.0.0.1:$PORT

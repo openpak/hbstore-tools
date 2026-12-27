@@ -3,6 +3,11 @@
 Generated from git history on 2026-11-04. `git log` stays the source
 of truth; this file is the readable summary.
 
+## v0.2.2 — 2026-12-27
+
+- Fix `run-hb.sh` SSH tunnel respawn loop (`|| true` under `set -e`) so a dropped tunnel reconnects instead of terminating the background loop.
+- Retry transient connection errors during `upload_nro_only` while the tunnel reconnects, and cap 5xx download retries at 1 so permanently-504'd CDN packages fail fast.
+
 ## v0.2.1 — 2026-12-27
 
 - Retry transient HTTP 5xx (500/502/503/504) and network errors with short backoff in `get()`.

@@ -37,7 +37,7 @@ class TestNROPackaging(unittest.TestCase):
 
         def fake_urlopen(req, timeout=None):
             calls["n"] += 1
-            if calls["n"] < 3:
+            if calls["n"] < 2:
                 raise urllib.error.HTTPError(req.full_url, 504, "Gateway Timeout", {}, None)
             return FakeResp(b"ok-bytes")
 
@@ -45,8 +45,8 @@ class TestNROPackaging(unittest.TestCase):
              unittest.mock.patch("time.sleep") as mock_sleep:
             data = hb2nsp.get("https://example.invalid/pkg.zip")
         self.assertEqual(data, b"ok-bytes")
-        self.assertEqual(calls["n"], 3)
-        self.assertEqual(mock_sleep.call_count, 2)
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(mock_sleep.call_count, 1)
 
     def test_safe_sd_path_blocks_system_and_traversal(self):
         self.assertEqual(hb2nsp.safe_sd_path("switch/JKSV/JKSV.nro"), "switch/JKSV/JKSV.nro")

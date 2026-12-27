@@ -158,13 +158,13 @@ def get(url, to=None):
             if e.code in (403, 429) and attempt < 3:
                 time.sleep((30, 90, 240)[attempt])
                 continue
-            if e.code in (500, 502, 503, 504) and attempt < 3:
-                time.sleep((5, 15, 30)[attempt])
+            if e.code in (500, 502, 503, 504) and attempt < 1:
+                time.sleep(3)
                 continue
             raise
         except (urllib.error.URLError, TimeoutError):
-            if attempt < 3:
-                time.sleep((5, 15, 30)[attempt])
+            if attempt < 1:
+                time.sleep(3)
                 continue
             raise
     with r:
@@ -1016,10 +1016,18 @@ def upload_nro_only(base, app, nro_meta, zip_path):
     """Upload only the filtered NRO zip to PUT /internal/store/titles/<app>/nro."""
     import requests
     h = {"X-Internal-Key": os.environ["NX_INTERNAL_KEY"]}
-    with open(zip_path, "rb") as f:
-        r = requests.put(f"{base}/internal/store/titles/{app}/nro", headers=h,
-                         files=[("metadata", (None, json.dumps(nro_meta), "application/json")),
-                                ("zip", (f"{app}.nro.zip", f, "application/zip"))])
+    for attempt in range(4):
+        try:
+            with open(zip_path, "rb") as f:
+                r = requests.put(f"{base}/internal/store/titles/{app}/nro", headers=h, timeout=300,
+                                 files=[("metadata", (None, json.dumps(nro_meta), "application/json")),
+                                        ("zip", (f"{app}.nro.zip", f, "application/zip"))])
+            break
+        except requests.RequestException:
+            if attempt < 3:
+                time.sleep(5)
+                continue
+            raise
     if r.status_code != 200:
         raise SystemExit(f"{app}: nro {r.status_code} {r.text}")
 
