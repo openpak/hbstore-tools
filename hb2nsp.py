@@ -27,7 +27,7 @@ the patch id. FS uses a patch romfs that has no indirect (BKTR) table on its own
 loader reads the new package straight from romfs:/. Store versions are
 (major*10000 + minor*100 + micro) << 16; a base is always 0. Needs hacBrewPack's HBP_PATCH.
 """
-import datetime, functools, hashlib, io, json, os, re, shutil, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+import concurrent.futures, datetime, functools, hashlib, io, json, os, re, shutil, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CDN = "https://switch.cdn.fortheusers.org"
@@ -68,6 +68,12 @@ def safe_sd_path(raw):
     if low in SKIP_FILES or any(low.startswith(pref) for pref in SKIP_PREFIXES):
         return None
     return clean
+
+
+def is_valid_nro_binary(binary):
+    """Return True if binary is a safe SD path under switch/ ending with .nro."""
+    clean = safe_sd_path(binary)
+    return bool(clean and clean.lower().startswith("switch/") and clean.lower().endswith(".nro"))
 
 
 def parse_preserve_paths(zf):
@@ -144,14 +150,23 @@ def gh_token():
 
 def get(url, to=None):
     h = dict(UA, Authorization="Bearer " + gh_token()) if url.startswith("https://api.github.com/") and gh_token() else UA
-    for wait in (30, 90, 240, 0):  # GitHub's secondary rate limit: back off, then give up
+    for attempt in range(4):
         try:
-            r = urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=600)
+            r = urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=120)
             break
         except urllib.error.HTTPError as e:
-            if e.code not in (403, 429) or not wait:
-                raise
-            time.sleep(wait)
+            if e.code in (403, 429) and attempt < 3:
+                time.sleep((30, 90, 240)[attempt])
+                continue
+            if e.code in (500, 502, 503, 504) and attempt < 3:
+                time.sleep((5, 15, 30)[attempt])
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt < 3:
+                time.sleep((5, 15, 30)[attempt])
+                continue
+            raise
     with r:
         if to is None:
             return r.read()
@@ -896,7 +911,7 @@ def build(name, repo, version=0, zsrc=None):
     open(os.path.join(w, "romfs/app.path"), "w").write("sdmc:/" + binary)
     open(os.path.join(w, "romfs/app.stamp"), "w").write(stamp)
     nro_meta = None
-    if tid != OPENPAK_TID:
+    if tid != OPENPAK_TID and is_valid_nro_binary(binary):
         nro_zip_tmp = os.path.join(w, f"{nid}.nro.zip")
         preserve_paths, _ = build_nro_zip(zpath, nro_zip_tmp, binary)
         nro_meta = {"version": version, "version_label": "", "binary_path": binary, "preserve_paths": preserve_paths}
@@ -1017,18 +1032,16 @@ def backfill_nro(base, repo, only=None):
     srcs = json.load(open(SOURCES_PATH)) if os.path.exists(SOURCES_PATH) else {}
     seen = json.load(open(os.path.join(OUT, "upstream.json"))) if os.path.exists(os.path.join(OUT, "upstream.json")) else {}
     os.makedirs(WORK, exist_ok=True)
+    gh_token()  # prime cache before worker threads
+    jobs = max(1, int(os.environ.get("HBSTORE_JOBS", "4")))
     ok_cnt, skip_cnt, fail = 0, 0, []
-    for p in repo:
+
+    def do_4tu(p):
         name, tid = p["name"], title_id(p["name"])
-        if only and name not in only:
-            continue
-        t = titles.get(tid)
-        if not t or tid == OPENPAK_TID or not p.get("binary", "").lower().endswith(".nro"):
-            continue
-        if t.get("has_nro") and not only:
-            skip_cnt += 1
-            continue
+        t = titles[tid]
         binary = p["binary"].lstrip("/")
+        if not is_valid_nro_binary(binary):
+            return ("skip", name, f"non-switch binary {binary}")
         raw_zip = os.path.join(WORK, f"nro-raw-{tid}.zip")
         flt_zip = os.path.join(WORK, f"nro-flt-{tid}.zip")
         base_zip = os.path.join(WORK, f"nro-4tu-{tid}.zip")
@@ -1055,20 +1068,63 @@ def backfill_nro(base, repo, only=None):
                 "binary_path": binary,
                 "preserve_paths": preserve,
             }
+            size = os.path.getsize(flt_zip)
             if os.environ.get("HBSTORE_DRY"):
-                print(f"would upload NRO: {tid} {name} ({nfiles} files, {os.path.getsize(flt_zip)} B)")
-            else:
-                upload_nro_only(base, tid, nro_meta, flt_zip)
-                print(f"nro: {tid} {name} ({nfiles} files, {os.path.getsize(flt_zip)} B)", flush=True)
-            ok_cnt += 1
-        except Exception as e:
-            fail.append((name, str(e)[:200]))
-            print(f"  FAILED nro {name}: {str(e)[:200]}", flush=True)
+                return ("ok", name, f"would upload NRO: {tid} {name} ({nfiles} files, {size} B)")
+            upload_nro_only(base, tid, nro_meta, flt_zip)
+            return ("ok", name, f"nro: {tid} {name} ({nfiles} files, {size} B)")
+        except (SystemExit, Exception) as e:
+            return ("fail", name, str(e)[:200])
         finally:
             for f in (raw_zip, flt_zip, base_zip):
                 if f and os.path.exists(f):
                     os.remove(f)
-    # Also backfill recorded GitHub-only titles.
+
+    def do_gh(entry, rec):
+        slug = entry.split("#")[0]
+        tid = title_id("gh:" + slug.lower() + ("/" + os.path.basename(rec["binary"]).lower() if rec.get("only") else ""))
+        t = titles[tid]
+        raw_zip = os.path.join(WORK, f"nro-gh-raw-{tid}.zip")
+        flt_zip = os.path.join(WORK, f"nro-gh-flt-{tid}.zip")
+        try:
+            rel = gh_api(f"repos/{slug}/releases/tags/{rec['tag']}")
+            binary = release_zip(rel, raw_zip, rec.get("binary"), slug.split("/")[1], only=rec.get("only", False))
+            if not binary:
+                raise ValueError("no NRO asset")
+            if not is_valid_nro_binary(binary):
+                return ("skip", slug, f"non-switch binary {binary}")
+            preserve, nfiles = build_nro_zip(raw_zip, flt_zip, binary)
+            nro_meta = {
+                "version": t.get("version", 0),
+                "version_label": t.get("version_label") or rec["tag"].lstrip("v"),
+                "binary_path": binary,
+                "preserve_paths": preserve,
+            }
+            size = os.path.getsize(flt_zip)
+            if os.environ.get("HBSTORE_DRY"):
+                return ("ok", slug, f"would upload NRO: {tid} {slug} ({nfiles} files, {size} B)")
+            upload_nro_only(base, tid, nro_meta, flt_zip)
+            return ("ok", slug, f"nro: {tid} {slug} ({nfiles} files, {size} B)")
+        except (SystemExit, Exception) as e:
+            return ("fail", slug, str(e)[:200])
+        finally:
+            for f in (raw_zip, flt_zip):
+                if os.path.exists(f):
+                    os.remove(f)
+
+    tasks = []
+    for p in repo:
+        name, tid = p["name"], title_id(p["name"])
+        if only and name not in only:
+            continue
+        t = titles.get(tid)
+        if not t or tid == OPENPAK_TID or not p.get("binary", "").lower().endswith(".nro"):
+            continue
+        if t.get("has_nro") and not only:
+            skip_cnt += 1
+            continue
+        tasks.append((do_4tu, (p,)))
+
     gh_path = os.path.join(OUT, "github.json")
     if os.path.exists(gh_path):
         for entry, rec in json.load(open(gh_path)).items():
@@ -1077,36 +1133,28 @@ def backfill_nro(base, repo, only=None):
                 continue
             tid = title_id("gh:" + slug.lower() + ("/" + os.path.basename(rec["binary"]).lower() if rec.get("only") else ""))
             t = titles.get(tid)
-            if not t or (t.get("has_nro") and not only):
+            if not t:
                 continue
-            raw_zip = os.path.join(WORK, f"nro-gh-raw-{tid}.zip")
-            flt_zip = os.path.join(WORK, f"nro-gh-flt-{tid}.zip")
-            try:
-                rel = gh_api(f"repos/{slug}/releases/tags/{rec['tag']}")
-                binary = release_zip(rel, raw_zip, rec.get("binary"), slug.split("/")[1], only=rec.get("only", False))
-                if not binary:
-                    raise ValueError("no NRO asset")
-                preserve, nfiles = build_nro_zip(raw_zip, flt_zip, binary)
-                nro_meta = {
-                    "version": t.get("version", 0),
-                    "version_label": t.get("version_label") or rec["tag"].lstrip("v"),
-                    "binary_path": binary,
-                    "preserve_paths": preserve,
-                }
-                if os.environ.get("HBSTORE_DRY"):
-                    print(f"would upload NRO: {tid} {slug} ({nfiles} files, {os.path.getsize(flt_zip)} B)")
-                else:
-                    upload_nro_only(base, tid, nro_meta, flt_zip)
-                    print(f"nro: {tid} {slug} ({nfiles} files, {os.path.getsize(flt_zip)} B)", flush=True)
+            if t.get("has_nro") and not only:
+                skip_cnt += 1
+                continue
+            tasks.append((do_gh, (entry, rec)))
+
+    print(f"backfill-nro: {len(tasks)} to process ({skip_cnt} already have NRO, jobs={jobs})", flush=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futs = [pool.submit(fn, *args) for fn, args in tasks]
+        for fut in concurrent.futures.as_completed(futs):
+            status, label, msg = fut.result()
+            if status == "ok":
                 ok_cnt += 1
-            except Exception as e:
-                fail.append((slug, str(e)[:200]))
-                print(f"  FAILED nro {slug}: {str(e)[:200]}", flush=True)
-            finally:
-                for f in (raw_zip, flt_zip):
-                    if os.path.exists(f):
-                        os.remove(f)
-    print(f"backfill-nro: {ok_cnt} uploaded, {skip_cnt} already had NRO, {len(fail)} failed", flush=True)
+                print(msg, flush=True)
+            elif status == "skip":
+                skip_cnt += 1
+                print(f"  SKIP nro {label}: {msg}", flush=True)
+            else:
+                fail.append((label, msg))
+                print(f"  FAILED nro {label}: {msg}", flush=True)
+    print(f"backfill-nro: {ok_cnt} uploaded, {skip_cnt} skipped/existing, {len(fail)} failed", flush=True)
 
 
 def publish(base, tid):

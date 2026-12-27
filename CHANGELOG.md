@@ -3,6 +3,12 @@
 Generated from git history on 2026-11-04. `git log` stays the source
 of truth; this file is the readable summary.
 
+## v0.2.1 — 2026-12-27
+
+- Retry transient HTTP 5xx (500/502/503/504) and network errors with short backoff in `get()`.
+- Skip non-`switch/` NRO binaries cleanly during `build` and `backfill-nro` (matching `nx-shop`'s `switch/` path policy).
+- Catch `(SystemExit, Exception)` per title and run `backfill-nro` with a bounded worker pool (`HBSTORE_JOBS`, default 4) so one failing package never aborts a catalog backfill.
+
 ## v0.2.0 — 2026-12-26
 
 - Build and upload filtered Homebrew Menu NRO archives (`out/<id>.nro.zip` -> `PUT /internal/store/titles/<tid>/nro`) alongside every NSP (excluding OpenPak Switch Patcher), respecting 4TU `manifest.install` `G:` preserve flags and strict SD path filtering (`openpak/prds#778`).
