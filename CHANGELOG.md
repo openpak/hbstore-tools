@@ -3,6 +3,11 @@
 Generated from git history on 2026-11-04. `git log` stays the source
 of truth; this file is the readable summary.
 
+## v0.2.3 — 2026-12-27
+
+- Automatically sync OpenPak Switch Patcher (`01fe000000000000`) during `sync` (and standalone `openpak-sync`) whenever a newer `openpak/switch-patcher` GitHub release has a successful `release.yml` CI artifact, attaching `OpenPak-Switch-Patcher-<tag>.nsp` to the release as well (`openpak/prds#790`).
+- Build and upload a Homebrew Menu NRO archive (`switch/OpenPak-Switch-Patcher/OpenPak-Switch-Patcher.nro`) alongside the HOME Menu NSP for `01fe000000000000` (keeping the NSP's hidden `/switch/.openpak/openpak.nro` path separate from `hbmenu`), and automatically backfill the NRO or release NSP if missing on the current version.
+
 ## v0.2.2 — 2026-12-27
 
 - Fix `run-hb.sh` SSH tunnel respawn loop (`|| true` under `set -e`) so a dropped tunnel reconnects instead of terminating the background loop.

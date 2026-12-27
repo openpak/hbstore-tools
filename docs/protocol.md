@@ -8,13 +8,15 @@ needs OpenPak's boot package (FS NCA-signature patch + Loader ACID gate for `0x0
 OpenPak Switch Patcher's Enable).
 
 ## What it ships
-Each homebrew package (except OpenPak Switch Patcher `01fe000000000000`, which is NSP-only)
-is uploaded in both formats:
+Every homebrew package — including OpenPak Switch Patcher (`01fe000000000000`) — is uploaded in
+both formats:
 - **NSP (HOME Menu):** wrapped as a no-rights-ID Switch title (`01fe…000`) via `hacBrewPack`
-  and `loader/hbl.nso`.
+  and `loader/hbl.nso` (for Switch Patcher, its embedded binary extracts to the hidden
+  `/switch/.openpak/openpak.nro` path so HOME Menu installs do not duplicate in `hbmenu`).
 - **NRO (Homebrew Menu):** a filtered compressed zip (`out/<id>.nro.zip`, excluding
   `atmosphere/`, `bootloader/`, `sept/`, `emummc/`, `nintendo/`, `hbmenu.nro`, and store
-  metadata, with 4TU `manifest.install` `G:` entries marked `preserve`) uploaded to
+  metadata, with 4TU `manifest.install` `G:` entries marked `preserve`; for Switch Patcher,
+  `switch/OpenPak-Switch-Patcher/OpenPak-Switch-Patcher.nro`) uploaded to
   `PUT /internal/store/titles/<tid>/nro`. Use `hb2nsp.py backfill-nro [pkg...] <URL>` to
   backfill NRO bundles for existing store titles without rebuilding NSPs.
 

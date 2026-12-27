@@ -5,9 +5,10 @@
     hb2nsp.py upload <URL> <tid>...     send out/<tid>.* to nx-baas's store admin API (key: NX_INTERNAL_KEY)
     hb2nsp.py since <dd/mm/yyyy> <URL>  build, upload and publish every package updated since then
     hb2nsp.py add <package>... <URL>    build, upload, publish and enrich those packages now
-    hb2nsp.py openpak <tag> <URL>       publish OpenPak Switch Patcher (the <tag> release build) as 01fe000000000000
-    hb2nsp.py openpak-update <tag> [URL]  Switch Patcher <tag> as the update 01fe000000000800; without URL, build,
+    hb2nsp.py openpak <tag> <URL>       publish OpenPak Switch Patcher (the <tag> release build) as 01fe000000000000 (NSP + NRO)
+    hb2nsp.py openpak-update <tag> [URL]  Switch Patcher <tag> as the update 01fe000000000800 + NRO; without URL, build,
                                         check and print the upload instead of sending it
+    hb2nsp.py openpak-sync <URL>        sync OpenPak Switch Patcher to the latest GitHub release (NSP + NRO + release NSP)
     hb2nsp.py openpak-nsp <tag>         Switch Patcher <tag> as an installable base NSP, attached to its GitHub release
     hb2nsp.py openpak-nsp-file <nro> <out.nsp>  a local Switch Patcher build as that base NSP (no upload)
     hb2nsp.py enrich <URL>              category, full description, changelog and screenshots for every store title
@@ -235,6 +236,26 @@ OPENPAK_DESCRIPTION = "Connects this console to OpenPak: online play, the eShop,
 # The release workflow's artifact: the tag's program, built in CI with the registry-verified
 # network bundle (which a workstation build cannot certify). Releases carry no .nro.
 OPENPAK_ARTIFACT = "switch-patcher-nro"
+# Homebrew Menu (NRO) path on the SD card (visible in hbmenu; distinct from the NSP's hidden
+# /switch/.openpak/openpak.nro path so HOME Menu and hbmenu installs stay cleanly separated).
+OPENPAK_NRO_BINARY = "switch/OpenPak-Switch-Patcher/OpenPak-Switch-Patcher.nro"
+
+
+def write_openpak_nro_zip(nro, dst_zip_path):
+    """Write a deterministic Homebrew Menu NRO archive for OpenPak Switch Patcher."""
+    with zipfile.ZipFile(dst_zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        zi = zipfile.ZipInfo(OPENPAK_NRO_BINARY, date_time=(2026, 1, 1, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        z.writestr(zi, nro)
+
+
+def openpak_release_run_id(tag):
+    """Return the databaseId of the latest successful release.yml run for <tag>, or ''."""
+    return subprocess.run(
+        ["gh", "run", "list", "--repo", OPENPAK_REPO, "--workflow", "release.yml", "--branch", tag,
+         "--status", "success", "--limit", "1", "--json", "databaseId", "-q", ".[0].databaseId"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
 
 
 def store_version(tag):
@@ -252,9 +273,7 @@ def openpak_release_nro(tag):
     """The program the release workflow built for <tag> (its OPENPAK_ARTIFACT), checked to report
     that version. Needs `gh` signed in; the artifact lives 90 days (rerun the workflow on the tag
     after that)."""
-    run = subprocess.run(["gh", "run", "list", "--repo", OPENPAK_REPO, "--workflow", "release.yml", "--branch", tag,
-                          "--status", "success", "--limit", "1", "--json", "databaseId", "-q", ".[0].databaseId"],
-                         capture_output=True, text=True, check=True).stdout.strip()
+    run = openpak_release_run_id(tag)
     if not run:
         raise SystemExit(f"{tag}: no successful release run in {OPENPAK_REPO}")
     d = os.path.join(WORK, "switch-patcher-artifact")
@@ -268,11 +287,13 @@ def openpak_release_nro(tag):
     return nro
 
 
-def openpak_build(tag, version=0, nro=None):
+def openpak_build(tag, version=0, nro=None, with_nro=True):
     """Switch Patcher's package for release <tag> (or the given NRO bytes): installed, hidden
     from hbmenu, at /switch/.openpak/openpak.nro (the path every installed copy already uses;
-    the loader only recopies when the store's package changes). The base, or with a version,
-    its update. Returns the release (None for a local NRO) and the package id (out/<id>.*)."""
+    the loader only recopies when the store's package changes). When with_nro is True, also
+    writes out/<id>.nro.zip carrying OPENPAK_NRO_BINARY for Homebrew Menu (NRO) eShop installs.
+    The base, or with a version, its update. Returns the release (None for a local NRO) and
+    the package id (out/<id>.*)."""
     rel = None
     if nro is None:
         rel = json.loads(get(f"https://api.github.com/repos/{OPENPAK_REPO}/releases/tags/{tag}"))
@@ -300,6 +321,15 @@ def openpak_build(tag, version=0, nro=None):
     meta = json.load(open(os.path.join(OUT, f"{tid}.json")))
     meta["title"]["distribution"] = {"source": f"https://github.com/{OPENPAK_REPO}/releases/tag/{tag}",
                                      "permission": "OpenPak's own software"}
+    if with_nro:
+        nro_zip = os.path.join(OUT, f"{tid}.nro.zip")
+        write_openpak_nro_zip(nro, nro_zip)
+        meta["nro"] = {
+            "version": version,
+            "version_label": meta["version"].get("version_label") or tag.lstrip("v"),
+            "binary_path": OPENPAK_NRO_BINARY,
+            "preserve_paths": [],
+        }
     json.dump(meta, open(os.path.join(OUT, f"{tid}.json"), "w"), indent=1)
     return rel, tid
 
@@ -674,7 +704,7 @@ def openpak_nsp(tag):
     updates apply on top) attached to the GitHub release as OpenPak-Switch-Patcher-<tag>.nsp: the
     first install. Built here, not in CI: packaging needs the console keys, which must not sit in a
     public repository's runners."""
-    _, pid = openpak_build(tag, 0)
+    _, pid = openpak_build(tag, 0, with_nro=False)
     out = os.path.join(OUT, f"OpenPak-Switch-Patcher-{tag}.nsp")
     shutil.move(os.path.join(OUT, f"{pid}.nsp"), out)
     try:
@@ -684,12 +714,84 @@ def openpak_nsp(tag):
     print(f"OpenPak-Switch-Patcher-{tag}.nsp attached to the {tag} release", flush=True)
 
 
+def openpak_sync(base, titles=None):
+    """Keep OpenPak Switch Patcher (01fe000000000000) in step with its latest GitHub release:
+    uploads both the eShop NSP update (01fe000000000800) and Homebrew Menu NRO archive, and
+    attaches OpenPak-Switch-Patcher-<tag>.nsp to the GitHub release. Waits cleanly if CI's
+    release.yml artifact is not ready yet. Returns 1 if anything was uploaded to the store."""
+    import requests
+    try:
+        rel = gh_api(f"repos/{OPENPAK_REPO}/releases/latest")
+        tag = rel["tag_name"]
+        want_ver = store_version(tag)
+        if titles is None:
+            h = {"X-Internal-Key": os.environ["NX_INTERNAL_KEY"]}
+            r = requests.get(f"{base}/internal/store/titles", headers=h)
+            r.raise_for_status()
+            titles = {t["title_id"]: t for t in r.json()["titles"]}
+        t = titles.get(OPENPAK_TID)
+        has_rel_nsp = any(a.get("name") == f"OpenPak-Switch-Patcher-{tag}.nsp" for a in rel.get("assets", []))
+        if t is None:
+            if os.environ.get("HBSTORE_DRY"):
+                print(f"would publish: {OPENPAK_REPO} {tag} ({want_ver})")
+                return 0
+            if not openpak_release_run_id(tag):
+                print(f"  waiting: {OPENPAK_REPO} {tag} has no successful release.yml artifact yet", flush=True)
+                return 0
+            openpak(tag, base)
+            if not has_rel_nsp:
+                openpak_nsp(tag)
+            return 1
+        current_ver = (t.get("version", 0) >> 16) << 16
+        if want_ver > current_ver:
+            if os.environ.get("HBSTORE_DRY"):
+                print(f"would update: {OPENPAK_REPO} -> {tag} ({want_ver}, store {current_ver})")
+                return 0
+            if not openpak_release_run_id(tag):
+                print(f"  waiting: {OPENPAK_REPO} {tag} has no successful release.yml artifact yet", flush=True)
+                return 0
+            openpak_update(tag, base)
+            return 1
+        changed = 0
+        if not t.get("has_nro"):
+            if os.environ.get("HBSTORE_DRY"):
+                print(f"would upload NRO: {OPENPAK_REPO} {tag}")
+            elif openpak_release_run_id(tag):
+                os.makedirs(WORK, exist_ok=True)
+                nro = openpak_release_nro(tag)
+                nro_zip = os.path.join(WORK, f"{OPENPAK_TID}.nro.zip")
+                try:
+                    write_openpak_nro_zip(nro, nro_zip)
+                    upload_nro_only(base, OPENPAK_TID, {
+                        "version": t.get("version", 0),
+                        "version_label": tag.lstrip("v"),
+                        "binary_path": OPENPAK_NRO_BINARY,
+                        "preserve_paths": [],
+                    }, nro_zip)
+                finally:
+                    if os.path.exists(nro_zip):
+                        os.remove(nro_zip)
+                print(f"{OPENPAK_TID}: Switch Patcher {tag} NRO uploaded", flush=True)
+                changed = 1
+            else:
+                print(f"  waiting: {OPENPAK_REPO} {tag} has no successful release.yml artifact yet", flush=True)
+        if not has_rel_nsp:
+            if os.environ.get("HBSTORE_DRY"):
+                print(f"would attach GitHub NSP: {OPENPAK_REPO} {tag}")
+            elif openpak_release_run_id(tag):
+                openpak_nsp(tag)
+        return changed
+    except (SystemExit, Exception) as e:
+        print(f"  FAILED {OPENPAK_REPO}: {str(e)[:200]}", flush=True)
+        return 0
+
+
 def openpak_nsp_file(nro_path, out):
     """A local Switch Patcher build as the base NSP, written to <out> and nothing uploaded: for
     development and for checking the packaging (the release NSP wraps the CI build instead)."""
     nro = open(nro_path, "rb").read()
     label = nro_assets(nro, {})[1][0x3060:0x3070].split(b"\0")[0].decode() or "dev"
-    _, pid = openpak_build(label, 0, nro=nro)
+    _, pid = openpak_build(label, 0, nro=nro, with_nro=False)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     shutil.move(os.path.join(OUT, f"{pid}.nsp"), out)
     for ext in (".json", ".jpg"):
@@ -1263,7 +1365,8 @@ def sync(base, repo):
             "revised_at": int(datetime.datetime.fromisoformat(rel["published_at"].replace("Z", "+00:00")).timestamp()),
             "distribution": {"source": rel["html_url"], "permission": permission}})
     gships = github_sync(base)
-    print(f"sync: {len(changed) + gships} changed ({len(upstream) + gships} from upstream), {len(failed)} failed", flush=True)
+    oships = openpak_sync(base, titles)
+    print(f"sync: {len(changed) + gships + oships} changed ({len(upstream) + gships + oships} from upstream), {len(failed)} failed", flush=True)
     for n, e in failed:
         print(f"  {n}: {e}", flush=True)
 
@@ -1335,7 +1438,7 @@ class _StampedStream:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] not in ("build", "upload", "since", "enrich", "openpak", "openpak-update", "openpak-nsp", "openpak-nsp-file", "add", "loaderfix", "rebuild", "sync", "github",
+    if len(sys.argv) < 3 or sys.argv[1] not in ("build", "upload", "since", "enrich", "openpak", "openpak-update", "openpak-sync", "openpak-nsp", "openpak-nsp-file", "add", "loaderfix", "rebuild", "sync", "github",
                                                      "sources", "discover", "adopt", "github-sync", "backfill-nro"):
         raise SystemExit(__doc__)
     if sys.argv[1] == "backfill-nro":
@@ -1344,6 +1447,8 @@ if __name__ == "__main__":
         github_add(sys.argv[2], sys.argv[3], sys.argv[-1].rstrip("/"), sys.argv[4], sys.argv[5], only=True)
     elif sys.argv[1] == "github-sync":  # just the github titles' part of sync
         github_sync(sys.argv[-1].rstrip("/"))
+    elif sys.argv[1] == "openpak-sync":  # just Switch Patcher's part of sync
+        openpak_sync(sys.argv[-1].rstrip("/"))
     elif sys.argv[1] == "sources":  # sources <URL>: the URL is only there because run-hb.sh appends it
         sources(load_repo())
     elif sys.argv[1] == "discover":  # discover [yyyy-mm-dd] <URL>
