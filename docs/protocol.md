@@ -20,6 +20,14 @@ both formats:
   `PUT /internal/store/titles/<tid>/nro`. Use `hb2nsp.py backfill-nro [pkg...] <URL>` to
   backfill NRO bundles for existing store titles without rebuilding NSPs.
 
+## Excluded system-module packages
+Because the store intentionally strips `atmosphere/` and `bootloader/` from every package,
+archives that ship Atmosphere runtime components under `atmosphere/contents/`,
+`atmosphere/kips/`, `atmosphere/*_patches/`, or `atmosphere/hosts/` (such as `sys-clk`,
+`sys-con`, `ldn_mitm`, `SysDVR`, `uLaunch`, and `UltrahandOverlay`) cannot function when
+installed from the eShop and are rejected automatically by `build()`, `backfill-nro`, and
+`discover()` as well as listed in `EXCLUDE`.
+
 ## Versions
 Store version = `(major*10000 + minor*100 + micro) << 16`; the low 16 bits are a packaging
 revision (a loader or icon fix without a new app version). A base is version 0; anything

@@ -92,6 +92,51 @@ class TestNROPackaging(unittest.TestCase):
                 self.assertEqual(z.namelist(), ["switch/demo/config.ini", "switch/demo/demo.nro"])
                 self.assertEqual(z.read("switch/demo/demo.nro"), nro_bytes)
 
+    def test_stripped_system_runtime_paths_detects_sysmodules_and_patches(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("switch/sys-clk-manager.nro", b"nro")
+            z.writestr("atmosphere/README.txt", b"docs only")
+            z.writestr("atmosphere/contents/00FF0000636C6BFF/exefs.nsp", b"sysmod")
+            z.writestr("Atmosphere/Contents/00FF0000636C6BFF/flags/boot2.flag", b"")
+            z.writestr("atmosphere/kips/custom.kip", b"kip")
+            z.writestr("atmosphere/exefs_patches/mod/abc.ips", b"ips")
+        buf.seek(0)
+        with zipfile.ZipFile(buf) as z:
+            hits = hb2nsp.stripped_system_runtime_paths(z)
+        self.assertEqual(hits, [
+            "Atmosphere/Contents/00FF0000636C6BFF/flags/boot2.flag",
+            "atmosphere/contents/00FF0000636C6BFF/exefs.nsp",
+            "atmosphere/exefs_patches/mod/abc.ips",
+            "atmosphere/kips/custom.kip",
+        ])
+
+    def test_stripped_system_runtime_paths_allows_readme_only(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("switch/app/app.nro", b"nro")
+            z.writestr("atmosphere/README.txt", b"docs only")
+        buf.seek(0)
+        with zipfile.ZipFile(buf) as z:
+            self.assertEqual(hb2nsp.stripped_system_runtime_paths(z), [])
+
+    def test_build_rejects_sysmodule_package(self):
+        self.assertIn("sys-clk", hb2nsp.EXCLUDE)
+        self.assertIn("uLaunch", hb2nsp.EXCLUDE)
+        self.assertIn("ldn_mitm", hb2nsp.EXCLUDE)
+        self.assertIn("syscon1x2024", hb2nsp.EXCLUDE)
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "sys-clk.zip")
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("switch/sys-clk-manager.nro", b"\x00" * 0x10 + b"NRO0" + b"\x00" * 0x40)
+                z.writestr("atmosphere/contents/00FF0000636C6BFF/exefs.nsp", b"sysmod")
+                z.writestr("atmosphere/contents/00FF0000636C6BFF/flags/boot2.flag", b"")
+            repo = [{"name": "sys-clk", "binary": "/switch/sys-clk-manager.nro", "title": "sys-clk"}]
+            with unittest.mock.patch.object(hb2nsp, "WORK", d):
+                with self.assertRaises(SystemExit) as ctx:
+                    hb2nsp.build("sys-clk", repo, zsrc=src)
+            self.assertIn("requires stripped system files", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

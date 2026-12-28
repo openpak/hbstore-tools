@@ -3,6 +3,11 @@
 Generated from git history on 2026-11-04. `git log` stays the source
 of truth; this file is the readable summary.
 
+## v0.2.4 — 2026-12-28
+
+- Reject and exclude packages that depend on stripped Atmosphère runtime files (`atmosphere/contents/`, `atmosphere/kips/`, `atmosphere/*_patches/`, `atmosphere/hosts/`) in `build()`, `backfill-nro`, and `discover()` (`openpak/prds#791`).
+- Add confirmed sysmodule/HOME-replacement packages (`Emulanders`, `SwitchCast`, `SwitchFrameTap`, `SwitchPresence-Rewritten`, `SysDVR`, `UltrahandOverlay`, `ldn_mitm`, `ra-offline`, `sys-clk`, `syscon1x2024`, `uLaunch`) to `EXCLUDE` and remove them from `sources.json` so broken frontend-only installs are never republished.
+
 ## v0.2.3 — 2026-12-27
 
 - Automatically sync OpenPak Switch Patcher (`01fe000000000000`) during `sync` (and standalone `openpak-sync`) whenever a newer `openpak/switch-patcher` GitHub release has a successful `release.yml` CI artifact, attaching `OpenPak-Switch-Patcher-<tag>.nsp` to the release as well (`openpak/prds#790`).

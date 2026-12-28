@@ -48,11 +48,41 @@ UA = {"User-Agent": "openpak-hb2nsp"}
 SOURCES_PATH = os.path.join(HERE, "sources.json")
 # Never adopted by `discover`: firmware, bootloaders and loaders, not apps.
 NOT_APPS = {"atmosphere-nx/atmosphere", "ctcaer/hekate", "switchbrew/nx-hbmenu", "switchbrew/nx-hbloader"}
-# Not apps: Smash plugins (skyline), and hbmenu, which would overwrite the player's /hbmenu.nro.
-EXCLUDE = {"hdr-launcher", "UltimateTrainingModpack", "hbmenu"}
+EXCLUDE = {
+    # Not apps: Smash plugins (skyline), and hbmenu (would overwrite the player's /hbmenu.nro).
+    "hdr-launcher", "UltimateTrainingModpack", "hbmenu",
+    # Require stripped atmosphere/contents/ sysmodules or HOME replacements that the store
+    # intentionally refuses to install (shipping only the frontend NRO fails at runtime).
+    "Emulanders", "SwitchCast", "SwitchFrameTap", "SwitchPresence-Rewritten",
+    "SysDVR", "UltrahandOverlay", "ldn_mitm", "ra-offline", "sys-clk",
+    "syscon1x2024", "uLaunch",
+}
 SKIP_PREFIXES = ("atmosphere/", "bootloader/", "sept/", "emummc/", "nintendo/", "switch/.openpak-store/")
+SYSTEM_RUNTIME_PREFIXES = (
+    "atmosphere/contents/",
+    "atmosphere/kips/",
+    "atmosphere/exefs_patches/",
+    "atmosphere/kip_patches/",
+    "atmosphere/nro_patches/",
+    "atmosphere/hosts/",
+)
 SKIP_FILES = {"info.json", "manifest.install", "hbmenu.nro", "payload.bin", "hekate_ipl.ini",
               "exosphere.ini", "boot.dat", "boot.ini"}
+
+
+def stripped_system_runtime_paths(zf):
+    """Return sorted archive paths under stripped Atmosphere runtime directories.
+    Packages carrying these (sysmodules, KIPs, system patches, or HOME replacements) cannot
+    work once SKIP_PREFIXES strips atmosphere/ and must not be published to the eShop."""
+    hits = set()
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        clean = info.filename.lstrip("/")
+        low = clean.lower()
+        if any(low.startswith(pref) for pref in SYSTEM_RUNTIME_PREFIXES):
+            hits.add(clean)
+    return sorted(hits)
 
 
 def safe_sd_path(raw):
@@ -616,6 +646,10 @@ def discover(repo, since="2022-01-01"):
         tmp = os.path.join(WORK, "discover.zip")
         try:
             binary = release_zip(rel, tmp, None, slug.split("/")[1])
+            if binary:
+                with zipfile.ZipFile(tmp) as dz:
+                    if stripped_system_runtime_paths(dz):
+                        binary = None
         except Exception:
             binary = None
         finally:
@@ -987,6 +1021,10 @@ def build(name, repo, version=0, zsrc=None):
     else:
         get(f"{CDN}/zips/{name}.zip", zpath)
     z = zipfile.ZipFile(zpath)
+    if tid != OPENPAK_TID:
+        sys_deps = stripped_system_runtime_paths(z)
+        if sys_deps:
+            raise SystemExit(f"{name}: requires stripped system files ({', '.join(sys_deps[:3])})")
     binary = pkg["binary"].lstrip("/")
     if binary not in z.namelist() or binary.startswith(SKIP_PREFIXES):
         raise SystemExit(f"{name}: no launchable {binary} in the package")
@@ -1171,6 +1209,10 @@ def backfill_nro(base, repo, only=None):
                     got_upstream = False
             if not got_upstream:
                 get(f"{CDN}/zips/{name}.zip", raw_zip)
+            with zipfile.ZipFile(raw_zip) as rz:
+                sys_deps = stripped_system_runtime_paths(rz)
+            if sys_deps:
+                return ("skip", name, f"requires stripped system files ({', '.join(sys_deps[:2])})")
             preserve, nfiles = build_nro_zip(raw_zip, flt_zip, binary)
             nro_meta = {
                 "version": t.get("version", 0),
@@ -1203,6 +1245,10 @@ def backfill_nro(base, repo, only=None):
                 raise ValueError("no NRO asset")
             if not is_valid_nro_binary(binary):
                 return ("skip", slug, f"non-switch binary {binary}")
+            with zipfile.ZipFile(raw_zip) as rz:
+                sys_deps = stripped_system_runtime_paths(rz)
+            if sys_deps:
+                return ("skip", slug, f"requires stripped system files ({', '.join(sys_deps[:2])})")
             preserve, nfiles = build_nro_zip(raw_zip, flt_zip, binary)
             nro_meta = {
                 "version": t.get("version", 0),
@@ -1225,7 +1271,7 @@ def backfill_nro(base, repo, only=None):
     tasks = []
     for p in repo:
         name, tid = p["name"], title_id(p["name"])
-        if only and name not in only:
+        if name in EXCLUDE or (only and name not in only):
             continue
         t = titles.get(tid)
         if not t or tid == OPENPAK_TID or not p.get("binary", "").lower().endswith(".nro"):
